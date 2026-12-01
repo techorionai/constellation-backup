@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/techorionai/constellation-backup/internal/domain"
+	"github.com/techorionai/constellation-backup/internal/ports/crypto"
 )
 
 // CreateConfig is the part of the config that a backup uses.
@@ -18,6 +19,9 @@ type CreateConfig struct {
 	Databases   []string
 	Maintenance string
 	Keep        int
+	// RequireEncryption makes a backup without an Encrypter an error (decision
+	// D4 of plan 002).
+	RequireEncryption bool
 }
 
 // CreateRequest is the input of CreateBackup.
@@ -36,6 +40,8 @@ type CreateResult struct {
 type CreateBackup struct {
 	Deps
 	Config CreateConfig
+	// Encrypter encrypts each dump. It is nil if the sets have no encryption.
+	Encrypter crypto.Encrypter
 }
 
 // Execute makes a backup set. It returns domain.ErrFailedDatabases with the
@@ -52,6 +58,9 @@ func (c *CreateBackup) Execute(ctx context.Context, req CreateRequest) (res Crea
 		if !domain.ValidName(n) {
 			return res, fmt.Errorf("%w: database name %q is not valid", domain.ErrUsage, n)
 		}
+	}
+	if c.Config.RequireEncryption && c.Encrypter == nil {
+		return res, fmt.Errorf("%w: this target needs encryption, set encryption.recipients or encryption.allowUnencrypted", domain.ErrUsage)
 	}
 
 	unlock, err := c.lock(ctx)
@@ -95,6 +104,7 @@ func (c *CreateBackup) Execute(ctx context.Context, req CreateRequest) (res Crea
 		m.Databases = append(m.Databases, entry)
 	}
 	m.FinishedAt = c.now().UTC()
+	m.FormatVersion = m.RequiredVersion()
 	if err := c.Target.WriteManifest(ctx, m); err != nil {
 		return res, fmt.Errorf("write the manifest: %w", err)
 	}
@@ -167,19 +177,48 @@ func (c *CreateBackup) dump(ctx context.Context, id domain.SetID, name string) (
 		return domain.DatabaseEntry{}, err
 	}
 	file := name + ".dump"
+	encrypted := c.Encrypter != nil
+	if encrypted {
+		file += ".age"
+	}
 	w, err := c.Target.Create(ctx, id, file)
 	if err != nil {
 		return domain.DatabaseEntry{}, err
 	}
+	// The size and the SHA-256 are the values of the stored bytes (decision D2
+	// of plan 002).
 	m := newMeter()
-	dumpErr := c.Dumper.Dump(ctx, name, writerFor(w, m))
+	sink := writerFor(w, m)
+	var dumpErr error
+	if encrypted {
+		ew, encErr := c.Encrypter.Encrypt(sink)
+		if encErr != nil {
+			_ = w.Close()
+			_ = c.Target.DeleteFile(context.WithoutCancel(ctx), id, file)
+			return domain.DatabaseEntry{}, fmt.Errorf("start the encryption: %w", encErr)
+		}
+		dumpErr = errors.Join(c.Dumper.Dump(ctx, name, ew), ew.Close())
+	} else {
+		dumpErr = c.Dumper.Dump(ctx, name, sink)
+	}
+	if dumpErr != nil {
+		// A writer that can abort ends with an error, so a store does not keep
+		// a truncated object as a complete one.
+		if a, ok := w.(interface{ CloseWithError(error) error }); ok {
+			_ = a.CloseWithError(dumpErr)
+		}
+	}
 	closeErr := w.Close()
 	if err := errors.Join(dumpErr, closeErr); err != nil {
 		_ = c.Target.DeleteFile(context.WithoutCancel(ctx), id, file)
 		return domain.DatabaseEntry{}, err
 	}
-	return domain.DatabaseEntry{
+	entry := domain.DatabaseEntry{
 		Name: name, File: file, Size: m.n, SHA256: m.sum(), Owner: info.Owner,
 		Status: domain.StatusOK, Properties: info.Properties,
-	}, nil
+	}
+	if encrypted {
+		entry.Encrypted, entry.Recipients = true, c.Encrypter.Recipients()
+	}
+	return entry, nil
 }

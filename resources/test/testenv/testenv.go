@@ -44,6 +44,16 @@ var (
 	imageErr  error
 )
 
+// repoRoot returns the root folder of the repository.
+func repoRoot(t testing.TB) string {
+	t.Helper()
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 // Image builds the Dockerfile once for each test process and returns the tag.
 // It uses the docker CLI, because the Dockerfile uses --platform=$BUILDPLATFORM.
 func Image(t testing.TB) string {
@@ -255,6 +265,34 @@ type Run struct {
 	Config string
 	Env    map[string]string
 	Volume string
+	// Files are more files in the container. The key is the path, and the
+	// value is the content. The mode is 0644.
+	Files map[string]string
+	// Image replaces the image of the Env, for example the image of an earlier
+	// version.
+	Image string
+}
+
+func (r Run) files() []testcontainers.ContainerFile {
+	var files []testcontainers.ContainerFile
+	if r.Config != "" {
+		files = append(files, testcontainers.ContainerFile{
+			Reader: strings.NewReader(r.Config), ContainerFilePath: "/etc/constellation-backup/config.yaml", FileMode: 0o644,
+		})
+	}
+	for path, content := range r.Files {
+		files = append(files, testcontainers.ContainerFile{
+			Reader: strings.NewReader(content), ContainerFilePath: path, FileMode: 0o644,
+		})
+	}
+	return files
+}
+
+func (e *Env) imageFor(r Run) string {
+	if r.Image != "" {
+		return r.Image
+	}
+	return e.Image
 }
 
 // Volume makes the name of a new volume and removes it at the end of the test.
@@ -294,13 +332,8 @@ func (e *Env) run(req testcontainers.ContainerRequest) Result {
 func (e *Env) CLI(r Run) Result {
 	e.t.Helper()
 	req := testcontainers.ContainerRequest{
-		Image: e.Image, Cmd: r.Args, Env: r.Env,
+		Image: e.imageFor(r), Cmd: r.Args, Env: r.Env, Files: r.files(),
 		Mounts: testcontainers.ContainerMounts{testcontainers.VolumeMount(r.Volume, DataPath)},
-	}
-	if r.Config != "" {
-		req.Files = []testcontainers.ContainerFile{{
-			Reader: strings.NewReader(r.Config), ContainerFilePath: "/etc/constellation-backup/config.yaml", FileMode: 0o644,
-		}}
 	}
 	return e.run(req)
 }
@@ -310,11 +343,8 @@ func (e *Env) CLI(r Run) Result {
 func (e *Env) Start(r Run) testcontainers.Container {
 	e.t.Helper()
 	req := testcontainers.ContainerRequest{
-		Image: e.Image, Cmd: r.Args, Env: r.Env, Networks: []string{e.Net.Name},
+		Image: e.imageFor(r), Cmd: r.Args, Env: r.Env, Networks: []string{e.Net.Name}, Files: r.files(),
 		Mounts: testcontainers.ContainerMounts{testcontainers.VolumeMount(r.Volume, DataPath)},
-		Files: []testcontainers.ContainerFile{{
-			Reader: strings.NewReader(r.Config), ContainerFilePath: "/etc/constellation-backup/config.yaml", FileMode: 0o644,
-		}},
 	}
 	c, err := testcontainers.GenericContainer(context.Background(), testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
 	if c != nil {
@@ -344,6 +374,13 @@ type ConfigOptions struct {
 	Discover  bool
 	Databases []string
 	Exclude   []string
+	// TargetYAML replaces the target block of the local target.
+	TargetYAML string
+	// Extra is more YAML at the end of the config file, for example the
+	// blocks encryption and schedule.
+	Extra string
+	// Files are more files in the container, for example the secrets.
+	Files map[string]string
 }
 
 // Config returns a config file. The password comes from the variable
@@ -361,7 +398,13 @@ func Config(o ConfigOptions) string {
 	if len(o.Exclude) > 0 {
 		fmt.Fprintf(&b, "exclude: [%s]\n", strings.Join(o.Exclude, ", "))
 	}
-	fmt.Fprintf(&b, "target:\n  type: local\n  path: %s\nretention:\n  keep: %d\n", DataPath, o.Keep)
+	if o.TargetYAML != "" {
+		b.WriteString(o.TargetYAML)
+	} else {
+		fmt.Fprintf(&b, "target:\n  type: local\n  path: %s\n", DataPath)
+	}
+	fmt.Fprintf(&b, "retention:\n  keep: %d\n", o.Keep)
+	b.WriteString(o.Extra)
 	return b.String()
 }
 

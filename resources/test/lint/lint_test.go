@@ -56,6 +56,9 @@ func lint(t *testing.T, dir string) (string, error) {
 // with a replace directive, so that the lint run needs no network.
 var fakeModules = []struct{ module, version, pkg string }{
 	{"github.com/jackc/pgx/v5", "v5.0.0", "pgx"},
+	{"filippo.io/age", "v1.0.0", "age"},
+	{"github.com/aws/aws-sdk-go-v2/service/s3", "v1.0.0", "s3"},
+	{"github.com/robfig/cron/v3", "v3.0.0", "cron"},
 }
 
 // layout writes a module with a clean layout: one file in each layer.
@@ -84,6 +87,7 @@ func layout(t *testing.T) string {
 		"package a\n\nimport (\n\t\""+module+"/internal/domain\"\n\t\""+module+"/internal/ports/p\"\n)\n\n// A is a constant.\nconst A = domain.D + p.P\n")
 	write(t, filepath.Join(dir, "internal/adapters/postgres/p.go"), "package postgres\n\n// B is a constant.\nconst B = 1\n")
 	write(t, filepath.Join(dir, "internal/adapters/pgtools/v.go"), "package pgtools\n\n// V is a constant.\nconst V = 1\n")
+	write(t, filepath.Join(dir, "internal/adapters/s3target/s.go"), "package s3target\n\n// C is a constant.\nconst C = 1\n")
 	write(t, filepath.Join(dir, "internal/handlers/cli/h.go"),
 		"package http\n\nimport \""+module+"/internal/app/a\"\n\n// H is a constant.\nconst H = a.A\n")
 	return dir
@@ -115,6 +119,22 @@ func TestU1_DepguardRules(t *testing.T) {
 		{
 			"an app file that imports pgx", "internal/app/a/a.go",
 			"package a\n\nimport \"github.com/jackc/pgx/v5\"\n\n// A is a constant.\nconst A = pgx.A\n",
+		},
+		{
+			"an app file that imports age (P2U14)", "internal/app/a/a.go",
+			"package a\n\nimport \"filippo.io/age\"\n\n// A is a constant.\nconst A = age.A\n",
+		},
+		{
+			"an app file that imports the S3 SDK (P2U14)", "internal/app/a/a.go",
+			"package a\n\nimport \"github.com/aws/aws-sdk-go-v2/service/s3\"\n\n// A is a constant.\nconst A = s3.A\n",
+		},
+		{
+			"a domain file that imports cron (P2U14)", "internal/domain/d.go",
+			"package domain\n\nimport \"github.com/robfig/cron/v3\"\n\n// D is a constant.\nconst D = cron.A\n",
+		},
+		{
+			"an adapter that imports another adapter (s3target)", "internal/adapters/postgres/p.go",
+			"package postgres\n\nimport \"" + module + "/internal/adapters/s3target\"\n\n// B is a constant.\nconst B = s3target.C\n",
 		},
 		{
 			"a handler that imports an adapter", "internal/handlers/cli/h.go",

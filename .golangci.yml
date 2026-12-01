@@ -109,6 +109,10 @@ linters:
               desc: An adapter must not import another adapter.
             - pkg: github.com/techorionai/constellation-backup/internal/adapters/localdir
               desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/agecrypt
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/s3target
+              desc: An adapter must not import another adapter.
         adapter-postgres:
           files:
             - "**/internal/adapters/postgres/**"
@@ -124,6 +128,10 @@ linters:
               desc: An adapter must not import another adapter.
             - pkg: github.com/techorionai/constellation-backup/internal/adapters/localdir
               desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/agecrypt
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/s3target
+              desc: An adapter must not import another adapter.
         adapter-localdir:
           files:
             - "**/internal/adapters/localdir/**"
@@ -138,4 +146,46 @@ linters:
             - pkg: github.com/techorionai/constellation-backup/internal/adapters/pgtools
               desc: An adapter must not import another adapter.
             - pkg: github.com/techorionai/constellation-backup/internal/adapters/postgres
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/agecrypt
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/s3target
+              desc: An adapter must not import another adapter.
+        adapter-agecrypt:
+          files:
+            - "**/internal/adapters/agecrypt/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/techorionai/constellation-backup/internal/app
+              desc: An adapter must not import the application layer.
+            - pkg: github.com/techorionai/constellation-backup/internal/handlers
+              desc: An adapter must not import a handler.
+            - pkg: github.com/techorionai/constellation-backup/internal/services
+              desc: An adapter must not import the composition root.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/pgtools
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/postgres
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/localdir
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/s3target
+              desc: An adapter must not import another adapter.
+        adapter-s3target:
+          files:
+            - "**/internal/adapters/s3target/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/techorionai/constellation-backup/internal/app
+              desc: An adapter must not import the application layer.
+            - pkg: github.com/techorionai/constellation-backup/internal/handlers
+              desc: An adapter must not import a handler.
+            - pkg: github.com/techorionai/constellation-backup/internal/services
+              desc: An adapter must not import the composition root.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/pgtools
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/postgres
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/localdir
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/agecrypt
               desc: An adapter must not import another adapter.

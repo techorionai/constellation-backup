@@ -53,7 +53,7 @@ func TestU7_Manifest(t *testing.T) {
 	}
 	cases := map[string]func(*domain.Manifest){
 		"missing field":  func(m *domain.Manifest) { m.CLIVersion = "" },
-		"format version": func(m *domain.Manifest) { m.FormatVersion = 2 },
+		"format version": func(m *domain.Manifest) { m.FormatVersion = 3 },
 		"bad name":       func(m *domain.Manifest) { m.Databases[0].Name = "a=b host=x" },
 		"dotdot":         func(m *domain.Manifest) { m.Databases[0].File = "../a.dump" },
 		"slash":          func(m *domain.Manifest) { m.Databases[0].File = "x/a.dump" },
