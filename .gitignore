@@ -1,0 +1,5 @@
+*.test
+*.out
+coverage.txt
+/constellation-backup
+/constellation-backup.exe

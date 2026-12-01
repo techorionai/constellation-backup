@@ -1,0 +1,141 @@
+version: "2"
+
+run:
+  # Lint the integration test files too.
+  build-tags:
+    - integration
+
+linters:
+  default: standard
+  enable:
+    - misspell
+    - depguard
+    - gosec
+    - errorlint
+    - bodyclose
+    - noctx
+  exclusions:
+    generated: lax
+  settings:
+    depguard:
+      rules:
+        # Layer rules (decision D22 of plan 001). Each layer has an allow list.
+        # The test in resources/test/lint shows that each rule can fail.
+        #
+        # The domain imports pure standard library packages and the domain only. It
+        # imports no package for files, processes, or the network.
+        domain:
+          list-mode: strict
+          files:
+            - "**/internal/domain/**"
+            - "!$test"
+          allow:
+            - errors
+            - fmt
+            - regexp
+            - sort
+            - strconv
+            - strings
+            - time
+            - github.com/techorionai/constellation-backup/internal/domain
+        # A port imports the standard library and the domain.
+        ports:
+          list-mode: strict
+          files:
+            - "**/internal/ports/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/techorionai/constellation-backup/internal/domain
+            - github.com/techorionai/constellation-backup/internal/ports
+        # The application layer imports the ports, the domain, and
+        # OpenTelemetry. It uses no process package, no driver, and no adapter.
+        # The allow list names the standard library packages that the layer
+        # needs, so that an import of os/exec or os fails.
+        app:
+          list-mode: strict
+          files:
+            - "**/internal/app/**"
+            - "!$test"
+          allow:
+            - bytes
+            - context
+            - crypto/sha256
+            - encoding/hex
+            - errors
+            - fmt
+            - hash
+            - io
+            - log/slog
+            - sort
+            - strings
+            - sync
+            - time
+            - github.com/techorionai/constellation-backup/internal/domain
+            - github.com/techorionai/constellation-backup/internal/ports
+            - github.com/techorionai/constellation-backup/internal/app
+            - go.opentelemetry.io/otel
+        # A handler is a primary adapter. It calls the application layer only.
+        handlers:
+          list-mode: strict
+          files:
+            - "**/internal/handlers/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/techorionai/constellation-backup/internal/domain
+            - github.com/techorionai/constellation-backup/internal/ports
+            - github.com/techorionai/constellation-backup/internal/app
+            - github.com/techorionai/constellation-backup/internal/handlers
+          deny:
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters
+              desc: A handler must not import an adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/services
+              desc: A handler must not import the composition root.
+            - pkg: github.com/jackc/pgx
+              desc: A handler must not import a PostgreSQL driver.
+        adapter-pgtools:
+          files:
+            - "**/internal/adapters/pgtools/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/techorionai/constellation-backup/internal/app
+              desc: An adapter must not import the application layer.
+            - pkg: github.com/techorionai/constellation-backup/internal/handlers
+              desc: An adapter must not import a handler.
+            - pkg: github.com/techorionai/constellation-backup/internal/services
+              desc: An adapter must not import the composition root.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/postgres
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/localdir
+              desc: An adapter must not import another adapter.
+        adapter-postgres:
+          files:
+            - "**/internal/adapters/postgres/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/techorionai/constellation-backup/internal/app
+              desc: An adapter must not import the application layer.
+            - pkg: github.com/techorionai/constellation-backup/internal/handlers
+              desc: An adapter must not import a handler.
+            - pkg: github.com/techorionai/constellation-backup/internal/services
+              desc: An adapter must not import the composition root.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/pgtools
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/localdir
+              desc: An adapter must not import another adapter.
+        adapter-localdir:
+          files:
+            - "**/internal/adapters/localdir/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/techorionai/constellation-backup/internal/app
+              desc: An adapter must not import the application layer.
+            - pkg: github.com/techorionai/constellation-backup/internal/handlers
+              desc: An adapter must not import a handler.
+            - pkg: github.com/techorionai/constellation-backup/internal/services
+              desc: An adapter must not import the composition root.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/pgtools
+              desc: An adapter must not import another adapter.
+            - pkg: github.com/techorionai/constellation-backup/internal/adapters/postgres
+              desc: An adapter must not import another adapter.
