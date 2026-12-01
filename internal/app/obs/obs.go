@@ -3,6 +3,7 @@ package obs
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -16,7 +17,12 @@ type Obs struct {
 	runs   metric.Int64Counter
 	dur    metric.Float64Histogram
 	size   metric.Int64Histogram
-	last   metric.Int64Gauge
+	// lastUnix is the time of the last complete set in Unix seconds. 0 means
+	// that there is no value. The observable gauge reads it at each
+	// collection, so the value stays visible between runs of the command
+	// schedule (decision D11 of plan 002).
+	lastUnix atomic.Int64
+	skipped  metric.Int64Counter
 }
 
 // New makes the instruments.
@@ -33,11 +39,22 @@ func New(meter metric.Meter, tracer trace.Tracer) (*Obs, error) {
 	if err != nil {
 		return nil, err
 	}
-	last, err := meter.Int64Gauge("constellation.backup.last_success", metric.WithUnit("s"))
+	skipped, err := meter.Int64Counter("constellation.backup.schedule.skipped")
 	if err != nil {
 		return nil, err
 	}
-	return &Obs{tracer: tracer, runs: runs, dur: dur, size: size, last: last}, nil
+	o := &Obs{tracer: tracer, runs: runs, dur: dur, size: size, skipped: skipped}
+	_, err = meter.Int64ObservableGauge("constellation.backup.last_success", metric.WithUnit("s"),
+		metric.WithInt64Callback(func(_ context.Context, obs metric.Int64Observer) error {
+			if v := o.lastUnix.Load(); v != 0 {
+				obs.Observe(v)
+			}
+			return nil
+		}))
+	if err != nil {
+		return nil, err
+	}
+	return o, nil
 }
 
 // Start starts a span.
@@ -65,6 +82,12 @@ func (o *Obs) Size(ctx context.Context, db string, bytes int64) {
 }
 
 // LastSuccess records the time of the last complete set.
-func (o *Obs) LastSuccess(ctx context.Context, t time.Time) {
-	o.last.Record(ctx, t.Unix())
+func (o *Obs) LastSuccess(_ context.Context, t time.Time) {
+	o.lastUnix.Store(t.Unix())
+}
+
+// ScheduleSkipped counts a run that the command schedule did not do. reason is
+// busy (the previous run is active) or locked (the lock of another container).
+func (o *Obs) ScheduleSkipped(ctx context.Context, reason string) {
+	o.skipped.Add(ctx, 1, metric.WithAttributes(attribute.String("reason", reason)))
 }

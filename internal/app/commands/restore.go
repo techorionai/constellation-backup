@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/techorionai/constellation-backup/internal/domain"
+	"github.com/techorionai/constellation-backup/internal/ports/crypto"
 	"github.com/techorionai/constellation-backup/internal/ports/target"
 )
 
@@ -33,6 +34,9 @@ type RestoreResult struct {
 // RestoreBackup restores databases from a set (decisions D14 to D17).
 type RestoreBackup struct {
 	Deps
+	// Decrypter decrypts the encrypted entries. It is nil if no identity is
+	// set.
+	Decrypter crypto.Decrypter
 }
 
 // swap is the state of one database in phase 2.
@@ -73,6 +77,9 @@ func (r *RestoreBackup) Execute(ctx context.Context, req RestoreRequest) (res Re
 	}
 	res.Set = set.ID
 	if err := r.checkRoles(ctx, entries); err != nil {
+		return res, err
+	}
+	if err := r.checkEncryption(ctx, set.ID, entries); err != nil {
 		return res, err
 	}
 	if err := r.prepare(ctx, set.ID, entries); err != nil {
@@ -187,6 +194,36 @@ func (r *RestoreBackup) checkRoles(ctx context.Context, entries []domain.Databas
 	return nil
 }
 
+// checkEncryption applies decision D3 of plan 002. It reads the header of each
+// encrypted entry with the identity before phase 1, so that a wrong identity
+// changes nothing.
+func (r *RestoreBackup) checkEncryption(ctx context.Context, id domain.SetID, entries []domain.DatabaseEntry) error {
+	var encrypted []domain.DatabaseEntry
+	for _, e := range entries {
+		if e.Encrypted {
+			encrypted = append(encrypted, e)
+		}
+	}
+	if len(encrypted) == 0 {
+		return nil
+	}
+	if r.Decrypter == nil {
+		return fmt.Errorf("%w: set %s is encrypted, give --identity-file", domain.ErrUsage, id)
+	}
+	for _, e := range encrypted {
+		f, err := r.Target.Open(ctx, id, e.File)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", e.File, err)
+		}
+		_, err = r.Decrypter.Decrypt(f)
+		_ = f.Close()
+		if err != nil {
+			return fmt.Errorf("the identity does not decrypt %s: %w", e.File, err)
+		}
+	}
+	return nil
+}
+
 // prepare does the checks before phase 1 (decision D14).
 func (r *RestoreBackup) prepare(ctx context.Context, id domain.SetID, entries []domain.DatabaseEntry) error {
 	for _, e := range entries {
@@ -240,12 +277,25 @@ func (r *RestoreBackup) restoreOne(ctx context.Context, id domain.SetID, s *swap
 		return err
 	}
 	defer f.Close() //nolint:errcheck // A read-only file.
+	// The size and the SHA-256 are the values of the stored bytes. The check
+	// examines them before the decryption (decision D3 of plan 002).
 	m := newMeter()
-	in := io.TeeReader(f, m)
+	stored := io.TeeReader(f, m)
+	in := io.Reader(stored)
+	if e.Encrypted {
+		if r.Decrypter == nil {
+			return fmt.Errorf("%w: set %s is encrypted, give --identity-file", domain.ErrUsage, id)
+		}
+		plain, err := r.Decrypter.Decrypt(stored)
+		if err != nil {
+			return fmt.Errorf("decrypt %s: %w", e.File, err)
+		}
+		in = plain
+	}
 	if err := r.Dumper.Restore(ctx, s.restore, in); err != nil {
 		return err
 	}
-	if _, err := io.Copy(io.Discard, in); err != nil {
+	if _, err := io.Copy(io.Discard, stored); err != nil {
 		return err
 	}
 	if m.n != e.Size || m.sum() != e.SHA256 {

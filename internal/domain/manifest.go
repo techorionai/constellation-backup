@@ -7,8 +7,13 @@ import (
 	"time"
 )
 
-// FormatVersion is the version of the manifest format.
-const FormatVersion = 1
+// The versions of the manifest format. A set with one or more encrypted
+// entries has the version 2. Other sets keep the version 1 (decision D2 of
+// plan 002).
+const (
+	FormatVersion          = 1
+	FormatVersionEncrypted = 2
+)
 
 // Status is the result of the backup of one database.
 type Status string
@@ -48,6 +53,8 @@ type DatabaseEntry struct {
 	Size       int64      `json:"size,omitempty"`
 	SHA256     string     `json:"sha256,omitempty"`
 	Owner      string     `json:"owner,omitempty"`
+	Encrypted  bool       `json:"encrypted,omitempty"`
+	Recipients []string   `json:"recipients,omitempty"`
 	Status     Status     `json:"status"`
 	Error      string     `json:"error,omitempty"`
 	Properties Properties `json:"properties"`
@@ -72,7 +79,7 @@ func ValidFileName(name string) bool {
 
 // Validate checks the manifest. A set with an invalid manifest is incomplete.
 func (m Manifest) Validate() error {
-	if m.FormatVersion != FormatVersion {
+	if m.FormatVersion != FormatVersion && m.FormatVersion != FormatVersionEncrypted {
 		return fmt.Errorf("unknown formatVersion %d", m.FormatVersion)
 	}
 	if !ValidSetID(string(m.ID)) {
@@ -91,6 +98,9 @@ func (m Manifest) Validate() error {
 		if !ValidName(d.Name) {
 			return fmt.Errorf("manifest has a database with an invalid name %q", d.Name)
 		}
+		if d.Encrypted && m.FormatVersion < FormatVersionEncrypted {
+			return fmt.Errorf("database %s is encrypted, and formatVersion %d does not allow it", d.Name, m.FormatVersion)
+		}
 		switch d.Status {
 		case StatusOK:
 			if !ValidFileName(d.File) {
@@ -105,6 +115,17 @@ func (m Manifest) Validate() error {
 		}
 	}
 	return nil
+}
+
+// RequiredVersion returns the format version that the entries need. It is 2 if
+// one or more entries are encrypted, and 1 in all other cases.
+func (m Manifest) RequiredVersion() int {
+	for _, d := range m.Databases {
+		if d.Encrypted {
+			return FormatVersionEncrypted
+		}
+	}
+	return FormatVersion
 }
 
 // State returns complete if all entries are ok, and partial if one or more

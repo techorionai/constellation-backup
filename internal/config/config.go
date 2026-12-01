@@ -7,12 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"filippo.io/age"
+	"github.com/robfig/cron/v3"
 	"gopkg.in/yaml.v3"
 
 	"github.com/techorionai/constellation-backup/internal/domain"
@@ -54,7 +58,35 @@ type Server struct {
 // Target is the place where the sets are stored.
 type Target struct {
 	Type string `yaml:"type"`
+	// Path is the folder of the local target.
 	Path string `yaml:"path"`
+	// The fields below are for the S3 target (decision D6 of plan 002).
+	Bucket              string `yaml:"bucket"`
+	Prefix              string `yaml:"prefix"`
+	Region              string `yaml:"region"`
+	Endpoint            string `yaml:"endpoint"`
+	UsePathStyle        bool   `yaml:"usePathStyle"`
+	PartSize            string `yaml:"partSize"`
+	AccessKeyIDFile     string `yaml:"accessKeyIdFile"`
+	SecretAccessKeyFile string `yaml:"secretAccessKeyFile"`
+}
+
+// Encryption is the setting of the encryption (decisions D1 and D4 of plan
+// 002).
+type Encryption struct {
+	Recipients       []string `yaml:"recipients"`
+	RecipientsFile   string   `yaml:"recipientsFile"`
+	IdentityFile     string   `yaml:"identityFile"`
+	AllowUnencrypted bool     `yaml:"allowUnencrypted"`
+}
+
+// Enabled reports whether new sets are encrypted.
+func (e Encryption) Enabled() bool { return len(e.Recipients) > 0 || e.RecipientsFile != "" }
+
+// Schedule is the setting of the command schedule (decision D9 of plan 002).
+type Schedule struct {
+	Cron        string   `yaml:"cron"`
+	StopTimeout Duration `yaml:"stopTimeout"`
 }
 
 // Retention is the number of kept sets.
@@ -64,13 +96,15 @@ type Retention struct {
 
 // Config is the config file.
 type Config struct {
-	Server          Server    `yaml:"server"`
-	Databases       []string  `yaml:"databases"`
-	Discover        bool      `yaml:"discover"`
-	Exclude         []string  `yaml:"exclude"`
-	LockWaitTimeout Duration  `yaml:"lockWaitTimeout"`
-	Target          Target    `yaml:"target"`
-	Retention       Retention `yaml:"retention"`
+	Server          Server     `yaml:"server"`
+	Databases       []string   `yaml:"databases"`
+	Discover        bool       `yaml:"discover"`
+	Exclude         []string   `yaml:"exclude"`
+	LockWaitTimeout Duration   `yaml:"lockWaitTimeout"`
+	Target          Target     `yaml:"target"`
+	Retention       Retention  `yaml:"retention"`
+	Encryption      Encryption `yaml:"encryption"`
+	Schedule        Schedule   `yaml:"schedule"`
 }
 
 var (
@@ -121,7 +155,8 @@ func Parse(text string, lookup func(string) (string, bool)) (*Config, error) {
 		},
 		LockWaitTimeout: Duration(5 * time.Minute),
 		Retention:       Retention{Keep: 7},
-		Target:          Target{Type: "local"},
+		Target:          Target{Type: "local", PartSize: "16MiB", Region: "us-east-1"},
+		Schedule:        Schedule{Cron: "0 2 * * *", StopTimeout: Duration(30 * time.Minute)},
 	}
 	dec := yaml.NewDecoder(bytes.NewReader([]byte(text)))
 	dec.KnownFields(true)
@@ -194,16 +229,117 @@ func (c *Config) Validate() error {
 			bad("databases", fmt.Sprintf("name %q is not valid", n))
 		}
 	}
-	if c.Target.Type != "local" {
-		bad("target.type", "must be local")
+	errs = append(errs, c.validateTarget()...)
+	errs = append(errs, c.validateEncryption()...)
+	if _, err := ParseCron(c.Schedule.Cron); err != nil {
+		bad("schedule.cron", err.Error())
 	}
-	if !filepath.IsAbs(c.Target.Path) && !strings.HasPrefix(c.Target.Path, "/") {
-		bad("target.path", "must be an absolute path")
+	if d := c.Schedule.StopTimeout.Std(); d < time.Second || d > 24*time.Hour {
+		bad("schedule.stopTimeout", "must be 1s to 24h")
 	}
 	if c.Retention.Keep < 1 || c.Retention.Keep > 1000 {
 		bad("retention.keep", "must be 1 to 1000")
 	}
 	return errors.Join(errs...)
+}
+
+var (
+	bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	partSize   = regexp.MustCompile(`^([0-9]{1,4})MiB$`)
+)
+
+// Limits of partSize in MiB.
+const (
+	minPartMiB = 5
+	maxPartMiB = 512
+)
+
+// PartSizeBytes returns the part size of the S3 upload in bytes.
+func (t Target) PartSizeBytes() int64 {
+	m := partSize.FindStringSubmatch(t.PartSize)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return int64(n) << 20
+}
+
+// ValidPrefix reports whether prefix is a valid S3 key prefix (decision D6 of
+// plan 002). An empty prefix is valid.
+func ValidPrefix(prefix string) bool {
+	return !strings.HasPrefix(prefix, "/") && !strings.HasSuffix(prefix, "/") &&
+		!strings.Contains(prefix, `\`) && !strings.Contains(prefix, "..") &&
+		!strings.Contains(prefix, "//")
+}
+
+func (c *Config) validateTarget() []error {
+	var errs []error
+	bad := func(field, msg string) { errs = append(errs, fmt.Errorf("%s: %s", field, msg)) }
+	t := c.Target
+	switch t.Type {
+	case "local":
+		if !filepath.IsAbs(t.Path) && !strings.HasPrefix(t.Path, "/") {
+			bad("target.path", "must be an absolute path")
+		}
+	case "s3":
+		if !bucketName.MatchString(t.Bucket) {
+			bad("target.bucket", "is required and must be a valid bucket name")
+		}
+		if !ValidPrefix(t.Prefix) {
+			bad("target.prefix", "must have no leading or trailing /, no backslash, and no ..")
+		}
+		if t.Region == "" {
+			bad("target.region", "is required")
+		}
+		if t.Endpoint != "" {
+			u, err := url.Parse(t.Endpoint)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				bad("target.endpoint", "must be an http or https URL")
+			}
+		}
+		if m := partSize.FindStringSubmatch(t.PartSize); m == nil {
+			bad("target.partSize", "must be an integer with the unit MiB, for example 16MiB")
+		} else if n, _ := strconv.Atoi(m[1]); n < minPartMiB || n > maxPartMiB {
+			bad("target.partSize", "must be 5MiB to 512MiB")
+		}
+		if (t.AccessKeyIDFile == "") != (t.SecretAccessKeyFile == "") {
+			bad("target.accessKeyIdFile", "and target.secretAccessKeyFile must both have a value or both be empty")
+		}
+	default:
+		bad("target.type", "must be local or s3")
+	}
+	return errs
+}
+
+func (c *Config) validateEncryption() []error {
+	var errs []error
+	bad := func(field, msg string) { errs = append(errs, fmt.Errorf("%s: %s", field, msg)) }
+	e := c.Encryption
+	if len(e.Recipients) > 0 && e.RecipientsFile != "" {
+		bad("encryption.recipients", "and encryption.recipientsFile cannot both have a value")
+	}
+	for i, r := range e.Recipients {
+		if _, err := age.ParseX25519Recipient(strings.TrimSpace(r)); err != nil {
+			bad(fmt.Sprintf("encryption.recipients[%d]", i), "is not an age public key")
+		}
+	}
+	return errs
+}
+
+// cronFields is the parser of schedule.cron. It reads 5 fields and no
+// descriptor.
+var cronFields = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
+// ParseCron reads a cron expression of 5 fields. The time zone is UTC.
+func ParseCron(spec string) (cron.Schedule, error) {
+	if len(strings.Fields(spec)) != 5 {
+		return nil, errors.New("must have 5 fields: minute, hour, day of month, month, day of week")
+	}
+	s, err := cronFields.Parse("CRON_TZ=UTC " + spec)
+	if err != nil {
+		return nil, fmt.Errorf("is not a valid cron expression: %w", err)
+	}
+	return s, nil
 }
 
 // Password returns the password of the server. It reads passwordFile or the

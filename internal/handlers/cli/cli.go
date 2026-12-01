@@ -10,11 +10,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/techorionai/constellation-backup/internal/app/commands"
 	"github.com/techorionai/constellation-backup/internal/app/queries"
 	"github.com/techorionai/constellation-backup/internal/domain"
+	"github.com/techorionai/constellation-backup/internal/handlers/scheduler"
 )
 
 // Creator runs a backup.
@@ -42,13 +48,31 @@ type Checker interface {
 	Execute(ctx context.Context) (queries.CheckResult, error)
 }
 
+// ScheduleApp is what the command schedule needs (decisions D9 to D11 of plan
+// 002).
+type ScheduleApp struct {
+	// Schedule gives the times of the runs.
+	Schedule scheduler.Schedule
+	// StopTimeout is the time that the command waits for an active run after
+	// SIGTERM.
+	StopTimeout time.Duration
+	// Skipped counts a skipped run. It can be nil.
+	Skipped func(ctx context.Context, reason string)
+	// Start starts the admin server and does the work of the start: the config
+	// check and the value of last_success. The admin server is ready after
+	// Start returns without an error. The returned function stops the admin
+	// server.
+	Start func(ctx context.Context) (stop func(context.Context), err error)
+}
+
 // App is a set of use cases for one run.
 type App struct {
-	Create  Creator
-	Restore Restorer
-	Prune   Pruner
-	List    Lister
-	Check   Checker
+	Create   Creator
+	Restore  Restorer
+	Prune    Pruner
+	List     Lister
+	Check    Checker
+	Schedule *ScheduleApp
 	// Close releases the resources and flushes the telemetry.
 	Close func(ctx context.Context)
 }
@@ -60,6 +84,8 @@ type Options struct {
 	User         string
 	PasswordFile string
 	PasswordEnv  string
+	// IdentityFile is the age identity file of a restore.
+	IdentityFile string
 }
 
 // Builder makes the App from the options.
@@ -72,6 +98,12 @@ type Env struct {
 	Build          Builder
 	// DumpVersion returns the version line of pg_dump.
 	DumpVersion func(ctx context.Context) (string, error)
+	// Keygen makes a new age identity. It returns the identity text and the
+	// recipient text.
+	Keygen func() (identity, recipient string, err error)
+	// AdminAddr returns the address of the admin server of the command
+	// schedule, for example ":9090".
+	AdminAddr func() string
 }
 
 // The exit codes.
@@ -108,12 +140,16 @@ commands:
   create --all | --database <name> ...
   restore [--set <id>] (--all | --database <name> ...) [--terminate-connections] [--drop-previous]
           [--user <role>] [--password-file <file> | --password-env <name>]
+          [--identity-file <file>]
   list [--json]
   prune
   config check
+  schedule [--run-now]
+  healthcheck [--addr <host:port>]
+  keygen --out <file>
   version
 
-all commands except version take --config <file>.
+all commands except version, healthcheck, and keygen take --config <file>.
 `
 
 type names []string
@@ -146,6 +182,12 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return prune(ctx, rest, env)
 	case "config check":
 		return check(ctx, rest, env)
+	case "schedule":
+		return schedule(ctx, rest, env)
+	case "healthcheck":
+		return healthcheck(ctx, rest, env)
+	case "keygen":
+		return keygen(rest, env)
 	case "help", "-h", "--help":
 		fprint(env.Stdout, usage)
 		return ExitOK
@@ -233,6 +275,11 @@ func create(ctx context.Context, args []string, env Env) int {
 		return code
 	}
 	res, err := app.Create.Execute(ctx, commands.CreateRequest{All: *all, Databases: dbs})
+	printCreate(env, res)
+	return finish(ctx, env, app, err)
+}
+
+func printCreate(env Env, res commands.CreateResult) {
 	for _, d := range res.Manifest.Databases {
 		if d.Status == domain.StatusOK {
 			fprintf(env.Stdout, "ok      %s %d bytes\n", d.Name, d.Size)
@@ -243,7 +290,6 @@ func create(ctx context.Context, args []string, env Env) int {
 	if res.Manifest.ID != "" {
 		fprintf(env.Stdout, "set %s %s\n", res.Manifest.ID, res.Manifest.State())
 	}
-	return finish(ctx, env, app, err)
 }
 
 func restore(ctx context.Context, args []string, env Env) int {
@@ -257,16 +303,22 @@ func restore(ctx context.Context, args []string, env Env) int {
 	user := fs.String("user", "", "role for this run")
 	pwFile := fs.String("password-file", "", "password file for this run")
 	pwEnv := fs.String("password-env", "", "password variable for this run")
+	identity := fs.String("identity-file", "", "age identity file for an encrypted set")
 	if !parse(env, fs, args) {
 		return ExitUsage
 	}
 	if *all == (len(dbs) > 0) {
 		return usageError(env, "use --all or --database")
 	}
+	if *identity != "" {
+		if st, err := os.Stat(*identity); err != nil || st.IsDir() {
+			return usageError(env, "--identity-file must be a file that exists")
+		}
+	}
 	if *pwFile != "" && *pwEnv != "" {
 		return usageError(env, "use --password-file or --password-env")
 	}
-	app, code := open(ctx, env, Options{ConfigPath: *cfg, User: *user, PasswordFile: *pwFile, PasswordEnv: *pwEnv})
+	app, code := open(ctx, env, Options{ConfigPath: *cfg, User: *user, PasswordFile: *pwFile, PasswordEnv: *pwEnv, IdentityFile: *identity})
 	if app == nil {
 		return code
 	}
@@ -374,8 +426,137 @@ func check(ctx context.Context, args []string, env Env) int {
 			fprintf(env.Stdout, "warning: database name %q is not valid and fails\n", n)
 		}
 		fprintf(env.Stdout, "target has %d sets\n", res.Sets)
+		if res.Recipients > 0 {
+			fprintf(env.Stdout, "encryption: %d recipients\n", res.Recipients)
+		}
 	}
 	return finish(ctx, env, app, err)
+}
+
+// schedule runs create --all at the times of schedule.cron (decision D9 of plan
+// 002). It runs until SIGTERM.
+func schedule(ctx context.Context, args []string, env Env) int {
+	fs, cfg := flags("schedule")
+	runNow := fs.Bool("run-now", false, "run one backup at the start")
+	if !parse(env, fs, args) {
+		return ExitUsage
+	}
+	app, code := open(ctx, env, Options{ConfigPath: *cfg})
+	if app == nil {
+		return code
+	}
+	if app.Schedule == nil {
+		return finish(ctx, env, app, errors.New("the schedule is not set up"))
+	}
+	stop, err := app.Schedule.Start(ctx)
+	if err != nil {
+		return finish(ctx, env, app, err)
+	}
+	s := &scheduler.Scheduler{
+		Schedule: app.Schedule.Schedule, LockedCode: ExitLocked, Skipped: app.Schedule.Skipped,
+		StopTimeout: app.Schedule.StopTimeout, Logger: slog.Default(),
+		Job: func(ctx context.Context) int {
+			res, err := app.Create.Execute(ctx, commands.CreateRequest{All: true})
+			printCreate(env, res)
+			if err != nil {
+				fprintf(env.Stderr, "error: %v\n", err)
+			}
+			return ExitCode(err)
+		},
+	}
+	s.Run(ctx, *runNow)
+	if stop != nil {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		stop(sctx)
+		cancel()
+	}
+	return finish(ctx, env, app, nil)
+}
+
+// healthcheck calls the readiness endpoint of the admin server (decision D10 of
+// plan 002).
+func healthcheck(ctx context.Context, args []string, env Env) int {
+	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	addr := fs.String("addr", "", "address of the admin server")
+	if !parse(env, fs, args) {
+		return ExitUsage
+	}
+	if *addr == "" && env.AdminAddr != nil {
+		*addr = env.AdminAddr()
+	}
+	if *addr == "" {
+		*addr = ":9090"
+	}
+	host, port, err := net.SplitHostPort(*addr)
+	if err != nil {
+		return usageError(env, "the address of the admin server is not valid: "+*addr)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/readyz", http.NoBody)
+	if err != nil {
+		fprintf(env.Stderr, "error: %v\n", err)
+		return ExitError
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fprintf(env.Stderr, "error: %v\n", err)
+		return ExitError
+	}
+	defer resp.Body.Close() //nolint:errcheck // A read-only body.
+	if resp.StatusCode != http.StatusOK {
+		fprintf(env.Stderr, "error: the admin server is not ready, status %d\n", resp.StatusCode)
+		return ExitError
+	}
+	return ExitOK
+}
+
+// keygen makes an age key pair (decision D5 of plan 002). It writes the identity
+// to a new file with the mode 0600 and prints the recipient. It never prints the
+// identity.
+func keygen(args []string, env Env) int {
+	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	out := fs.String("out", "", "path of the new identity file")
+	if !parse(env, fs, args) {
+		return ExitUsage
+	}
+	if *out == "" {
+		return usageError(env, "keygen needs --out <file>")
+	}
+	if env.Keygen == nil {
+		fprintf(env.Stderr, "error: keygen is not available\n")
+		return ExitError
+	}
+	if _, err := os.Lstat(*out); err == nil {
+		fprintf(env.Stderr, "error: %s exists, keygen does not change an existing file\n", *out)
+		return ExitUsage
+	}
+	identity, recipient, err := env.Keygen()
+	if err != nil {
+		fprintf(env.Stderr, "error: %v\n", err)
+		return ExitError
+	}
+	f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // The operator sets the path.
+	if err != nil {
+		fprintf(env.Stderr, "error: %v\n", err)
+		if errors.Is(err, os.ErrExist) {
+			return ExitUsage
+		}
+		return ExitError
+	}
+	_, werr := fmt.Fprintf(f, "# created: %s\n# public key: %s\n%s\n", time.Now().UTC().Format(time.RFC3339), recipient, identity)
+	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(*out)
+		fprintf(env.Stderr, "error: write the identity file: %v\n", err)
+		return ExitError
+	}
+	fprintln(env.Stdout, recipient)
+	return ExitOK
 }
 
 // The helpers ignore the write errors of the terminal.

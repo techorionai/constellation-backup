@@ -23,6 +23,8 @@ func main() {
 		Version:     version,
 		Build:       services.Builder(version),
 		DumpVersion: services.DumpVersion,
+		Keygen:      services.Keygen,
+		AdminAddr:   services.AdminAddr,
 	})
 	stop()
 	os.Exit(code)

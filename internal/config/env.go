@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	platform "github.com/techorionai/constellation-platform-go/config"
+	"github.com/techorionai/constellation-platform-go/health"
 )
 
 // Env are the process settings. They come from environment variables with the
@@ -13,6 +14,9 @@ import (
 type Env struct {
 	Config   string `env:"CONFIG" envDefault:"/etc/constellation-backup/config.yaml"`
 	LogLevel string `env:"LOG_LEVEL" envDefault:"info"`
+	// Admin is the admin server of the command schedule (decision D10 of
+	// plan 002). BACKUP_ADMIN__ADDR sets the address.
+	Admin health.Config `envPrefix:"ADMIN__"`
 }
 
 // LoadEnv reads the process settings.
