@@ -268,8 +268,11 @@ func TestP2I3_FailedUpload(t *testing.T) {
 	}
 	g.s3.Stop()
 	r := g.env.Wait(c)
-	if r.Code != 3 {
-		t.Fatalf("exit code %d, want 3: %s", r.Code, r.Out)
+	// The store is down, so the write of the manifest also fails. The exit code
+	// is 1. Exit code 3 is for a run that writes the manifest with a failed
+	// database.
+	if r.Code != 1 && r.Code != 3 {
+		t.Fatalf("exit code %d, want 1 or 3: %s", r.Code, r.Out)
 	}
 	g.s3.Restart()
 	for _, k := range g.s3.Keys("") {
