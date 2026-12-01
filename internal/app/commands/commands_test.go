@@ -444,3 +444,37 @@ func TestU19_Telemetry(t *testing.T) {
 		t.Fatalf("spans: parent %q children %d", parent, children)
 	}
 }
+
+// U29: a manifest name that libpq could read as a connection string is
+// rejected and no database or process is touched.
+func TestU29_ManifestNameInjection(t *testing.T) {
+	for _, bad := range []string{"host=attacker.test dbname=x", "a b", "a=b"} {
+		e := newEnv(t, "aa")
+		e.seed("20261201T020000Z", []string{bad}, nil)
+		_, err := e.restore().Execute(context.Background(), commands.RestoreRequest{All: true})
+		if err == nil {
+			t.Fatalf("%q: no error", bad)
+		}
+		if e.cat.HasPrefix("create ") || e.hasRename() {
+			t.Fatalf("%q: ops: %v", bad, e.cat.Ops)
+		}
+	}
+}
+
+// U30: a failed drop of a replaced database after the swap is a warning.
+func TestU30_DropPreviousFailure(t *testing.T) {
+	e := newEnv(t, "aa")
+	m := backup(t, e, "aa")
+	pre := domain.PreName("aa", m.ID)
+	e.cat.FailOn["drop "+pre] = errors.New("boom")
+	res, err := e.restore().Execute(context.Background(), commands.RestoreRequest{All: true, DropPrevious: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Restored) != 1 || len(res.Previous) != 1 || res.Previous[0] != pre {
+		t.Fatalf("res = %+v", res)
+	}
+	if !strings.Contains(e.logs.String(), pre) {
+		t.Fatal("no warning in the log")
+	}
+}

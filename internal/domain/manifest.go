@@ -88,6 +88,9 @@ func (m Manifest) Validate() error {
 		if d.Name == "" {
 			return errors.New("manifest has a database with no name")
 		}
+		if !ValidName(d.Name) {
+			return fmt.Errorf("manifest has a database with an invalid name %q", d.Name)
+		}
 		switch d.Status {
 		case StatusOK:
 			if !ValidFileName(d.File) {

@@ -45,6 +45,7 @@ type swap struct {
 	allowOff   bool
 	renamedPre bool
 	renamedNew bool
+	dropFailed bool
 }
 
 // Execute restores the selected databases. It changes all selected databases
@@ -91,7 +92,7 @@ func (r *RestoreBackup) Execute(ctx context.Context, req RestoreRequest) (res Re
 	}
 	for _, s := range swaps {
 		res.Restored = append(res.Restored, s.entry.Name)
-		if s.existed && !req.DropPrevious {
+		if s.existed && (!req.DropPrevious || s.dropFailed) {
 			res.Previous = append(res.Previous, s.pre)
 		}
 	}
@@ -123,6 +124,12 @@ func (r *RestoreBackup) choose(ctx context.Context, req RestoreRequest) (domain.
 		return domain.Set{}, nil, fmt.Errorf("%w: there is no complete set", domain.ErrUsage)
 	case set.Manifest == nil:
 		return domain.Set{}, nil, fmt.Errorf("%w: set %s is incomplete", domain.ErrUsage, set.ID)
+	}
+
+	for _, d := range set.Manifest.Databases {
+		if !domain.ValidName(d.Name) {
+			return domain.Set{}, nil, fmt.Errorf("%w: set %s has an invalid database name %q", domain.ErrUsage, set.ID, d.Name)
+		}
 	}
 
 	var entries []domain.DatabaseEntry
@@ -308,15 +315,16 @@ func (r *RestoreBackup) phase2(ctx context.Context, swaps []*swap, req RestoreRe
 		}
 	}
 	if req.DropPrevious {
-		var errs []error
+		// The swap is complete. A failed drop is a warning, and the
+		// database stays in the Previous list.
 		for _, s := range swaps {
 			if s.existed {
 				if err := r.Catalog.Drop(ctx, s.pre); err != nil {
-					errs = append(errs, fmt.Errorf("drop %s: %w", s.pre, err))
+					s.dropFailed = true
+					r.log().Warn("drop of the replaced database failed", "database", s.pre, "error", err)
 				}
 			}
 		}
-		return errors.Join(errs...)
 	}
 	return nil
 }

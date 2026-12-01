@@ -32,3 +32,18 @@ func TestU13_Env(t *testing.T) {
 		t.Fatalf("env = %v", got)
 	}
 }
+
+// U31: the database argument of pg_restore is never a connection string.
+func TestU31_DBArg(t *testing.T) {
+	cases := map[string]string{
+		"identity":                 "postgresql:///identity",
+		"host=evil.test dbname=x":  "postgresql:///host%3Devil.test%20dbname%3Dx",
+		"a?host=evil.test&port=1":  "postgresql:///a%3Fhost%3Devil.test%26port%3D1",
+		"postgresql://evil.test/x": "postgresql:///postgresql%3A%2F%2Fevil.test%2Fx",
+	}
+	for in, want := range cases {
+		if got := pgtools.DBArg(in); got != want {
+			t.Errorf("DBArg(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

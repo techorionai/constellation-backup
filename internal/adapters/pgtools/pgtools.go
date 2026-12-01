@@ -3,11 +3,11 @@
 package pgtools
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -65,23 +65,32 @@ func Env(c Conn, db string) []string {
 	return env
 }
 
+// DBArg gives a database name to pg_restore in the URI form. libpq reads a
+// --dbname value that has "=" as a connection string. The URI form has no
+// host, so the host, the port, and the SSL mode come only from the child
+// environment. The name is percent-encoded, so no character of it can start a
+// URI part.
+func DBArg(db string) string {
+	return "postgresql:///" + strings.ReplaceAll(url.QueryEscape(db), "+", "%20")
+}
+
 // tail keeps the last bytes of the stderr output of a child process.
 type tail struct {
-	buf bytes.Buffer
+	buf []byte
 }
 
 const tailSize = 4096
 
 func (t *tail) Write(p []byte) (int, error) {
-	t.buf.Write(p)
-	if t.buf.Len() > tailSize {
-		b := t.buf.Bytes()
-		t.buf = *bytes.NewBuffer(append([]byte(nil), b[len(b)-tailSize:]...))
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > tailSize {
+		n := copy(t.buf, t.buf[len(t.buf)-tailSize:])
+		t.buf = t.buf[:n]
 	}
 	return len(p), nil
 }
 
-func (t *tail) String() string { return strings.TrimSpace(t.buf.String()) }
+func (t *tail) String() string { return strings.TrimSpace(string(t.buf)) }
 
 // Version returns the output of pg_dump --version.
 func (t *Tools) Version(ctx context.Context) (string, error) {
@@ -113,7 +122,7 @@ func (t *Tools) Dump(ctx context.Context, db string, w io.Writer) error {
 
 // Restore reads a custom-format dump from r into db.
 func (t *Tools) Restore(ctx context.Context, db string, r io.Reader) error {
-	args := []string{"--exit-on-error", "--single-transaction", "--no-password", "--dbname=" + db}
+	args := []string{"--exit-on-error", "--single-transaction", "--no-password", "--dbname=" + DBArg(db)}
 	cmd := exec.CommandContext(ctx, t.RestorePath, args...) //nolint:gosec // The path is fixed by the composition root.
 	cmd.Env = Env(t.conn, db)
 	cmd.Stdin = r
