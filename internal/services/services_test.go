@@ -9,6 +9,7 @@ import (
 	"github.com/techorionai/constellation-backup/internal/adapters/agecrypt"
 	"github.com/techorionai/constellation-backup/internal/config"
 	"github.com/techorionai/constellation-backup/internal/domain"
+	"github.com/techorionai/constellation-backup/internal/handlers/cli"
 )
 
 // P2U12: a recipient that does not parse is a usage error. It stops config
@@ -28,8 +29,8 @@ func TestP2U12_BadRecipient(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%+v: no error", e)
 		}
-		if !errors.Is(usage(err), domain.ErrUsage) {
-			t.Fatalf("%+v: not a usage error", e)
+		if !errors.Is(usage(err), domain.ErrUsage) || cli.ExitCode(usage(err)) != cli.ExitUsage {
+			t.Fatalf("%+v: not a usage error with exit code 2", e)
 		}
 	}
 	_, rec, err := agecrypt.Generate()

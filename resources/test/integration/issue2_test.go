@@ -268,8 +268,8 @@ func TestP2I3_FailedUpload(t *testing.T) {
 	}
 	g.s3.Stop()
 	r := g.env.Wait(c)
-	if r.Code == 0 {
-		t.Fatalf("the run must fail: %s", r.Out)
+	if r.Code != 3 {
+		t.Fatalf("exit code %d, want 3: %s", r.Code, r.Out)
 	}
 	g.s3.Restart()
 	for _, k := range g.s3.Keys("") {
@@ -277,10 +277,18 @@ func TestP2I3_FailedUpload(t *testing.T) {
 			t.Fatalf("a manifest exists: %s", k)
 		}
 	}
-	// A stop of the store leaves the open upload on the store. The bucket
-	// lifecycle rule in docs/s3.md removes it. The check is a log only.
+	// A stop of the store leaves the open upload on the store, because the
+	// abort cannot reach it. The bucket lifecycle rule in docs/s3.md removes
+	// it. The check is a log only. The multipart parts are not objects, so the
+	// set can have no visible key. If the set has a key, list must show it as
+	// incomplete.
 	n, err := g.s3.OpenUploads()
 	t.Logf("open uploads after the restart: %d, err %v", n, err)
+	if len(g.s3.SetIDs()) > 0 {
+		if l := g.backupS3(true, "list"); l.Code != 0 || !strings.Contains(l.Out, "incomplete") {
+			t.Fatalf("list must show the set as incomplete: %d: %s", l.Code, l.Out)
+		}
+	}
 
 	if r := g.backupS3(true, "create", "--all"); r.Code != 0 {
 		t.Fatalf("next create: exit code %d: %s", r.Code, r.Out)

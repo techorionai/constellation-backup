@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/techorionai/constellation-backup/internal/adapters/agecrypt"
@@ -134,5 +135,26 @@ func TestMissingIdentityFile(t *testing.T) {
 	d := agecrypt.NewDecrypter(filepath.Join(t.TempDir(), "missing"))
 	if _, err := d.Decrypt(bytes.NewReader([]byte("x"))); err == nil {
 		t.Fatal("a missing identity file must fail")
+	}
+}
+
+// R1: a secret key in a recipient list never goes into an error.
+func TestR1_SecretKeyNotInError(t *testing.T) {
+	id, rec, err := agecrypt.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "recipients.txt")
+	if err := os.WriteFile(file, []byte(rec+"\n# public key: x\n"+id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agecrypt.ReadRecipients(file); err == nil || strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "line 3") {
+		t.Fatalf("error %v", err)
+	}
+	if _, err := agecrypt.NewEncrypter([]string{rec, id}); err == nil || strings.Contains(err.Error(), id) {
+		t.Fatalf("error %v", err)
+	}
+	if err := agecrypt.ParseRecipient(id); err == nil || strings.Contains(err.Error(), id) {
+		t.Fatalf("error %v", err)
 	}
 }

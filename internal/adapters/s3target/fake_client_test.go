@@ -219,3 +219,56 @@ func TestP2_OpenMissing(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// R5: an aborted writer does not make an object. A closed writer does.
+func TestR5_AbortedUploadMakesNoObject(t *testing.T) {
+	m := newMem()
+	tgt := newWithClient(m, Config{Bucket: "b", Prefix: "p"})
+	w, err := tgt.Create(context.Background(), "20260101T000000Z", "a.dump")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("partial"))
+	a, ok := w.(interface{ CloseWithError(error) error })
+	if !ok {
+		t.Fatal("the writer cannot abort")
+	}
+	_ = a.CloseWithError(errors.New("dump failed"))
+	_ = w.Close()
+	if len(m.puts) != 0 {
+		t.Fatalf("puts after an abort: %v", m.puts)
+	}
+
+	w, err = tgt.Create(context.Background(), "20260101T000000Z", "b.dump")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("whole"))
+	if err := w.Close(); err != nil || len(m.puts) != 1 {
+		t.Fatalf("close: %v, puts %v", err, m.puts)
+	}
+}
+
+// R6: a stopped context ends the upload goroutine, so Close does not block.
+func TestR6_ContextStopsUpload(t *testing.T) {
+	m := newMem()
+	tgt := newWithClient(m, Config{Bucket: "b", Prefix: "p"})
+	ctx, cancel := context.WithCancel(context.Background())
+	w, err := tgt.Create(ctx, "20260101T000000Z", "a.dump")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("partial"))
+	cancel()
+	time.Sleep(200 * time.Millisecond) // The stop reaches the pipe by a goroutine.
+	done := make(chan struct{})
+	go func() { _ = w.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close blocks after the context stops")
+	}
+	if len(m.puts) != 0 {
+		t.Fatalf("puts after a stopped context: %v", m.puts)
+	}
+}

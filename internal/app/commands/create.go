@@ -201,6 +201,13 @@ func (c *CreateBackup) dump(ctx context.Context, id domain.SetID, name string) (
 	} else {
 		dumpErr = c.Dumper.Dump(ctx, name, sink)
 	}
+	if dumpErr != nil {
+		// A writer that can abort ends with an error, so a store does not keep
+		// a truncated object as a complete one.
+		if a, ok := w.(interface{ CloseWithError(error) error }); ok {
+			_ = a.CloseWithError(dumpErr)
+		}
+	}
 	closeErr := w.Close()
 	if err := errors.Join(dumpErr, closeErr); err != nil {
 		_ = c.Target.DeleteFile(context.WithoutCancel(ctx), id, file)

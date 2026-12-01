@@ -185,7 +185,9 @@ func (t *Target) List(ctx context.Context) ([]domain.SetID, error) {
 // Create opens a new file of a set. The writer sends a multipart upload. The
 // data goes to the store while the caller writes, so no temporary file is
 // needed. Close ends the upload. If the upload fails, the upload manager
-// calls AbortMultipartUpload.
+// calls AbortMultipartUpload. The caller must call Close, or CloseWithError to
+// abort the upload. If the context stops, the upload ends with an error, so the
+// upload goroutine does not block.
 func (t *Target) Create(ctx context.Context, id domain.SetID, file string) (io.WriteCloser, error) {
 	key, err := t.objectKey(id, file)
 	if err != nil {
@@ -199,20 +201,26 @@ func (t *Target) Create(ctx context.Context, id domain.SetID, file string) (io.W
 		u.PartSize = t.partSize
 		u.Concurrency = uploadConcurrency
 	})
-	w := &uploadWriter{pw: pw, done: make(chan error, 1), cancel: cancel, wrap: t.wrap}
+	w := &uploadWriter{pw: pw, done: make(chan struct{}), cancel: cancel, wrap: t.wrap}
+	// A stopped context ends the pipe, so the upload goroutine does not wait for
+	// a caller that does not call Close.
+	stop := context.AfterFunc(uctx, func() { _ = pr.CloseWithError(uctx.Err()) })
 	go func() {
 		_, err := up.Upload(uctx, //nolint:staticcheck // See above.
 			&s3.PutObjectInput{Bucket: aws.String(t.bucket), Key: aws.String(key), Body: pr})
 		// A failed upload makes the next Write fail.
 		_ = pr.CloseWithError(err)
-		w.done <- err
+		stop()
+		w.err = err
+		close(w.done)
 	}()
 	return w, nil
 }
 
 type uploadWriter struct {
 	pw     *io.PipeWriter
-	done   chan error
+	done   chan struct{}
+	err    error // Set before done is closed.
 	cancel context.CancelFunc
 	wrap   func(string, error) error
 }
@@ -222,9 +230,22 @@ func (w *uploadWriter) Write(p []byte) (int, error) { return w.pw.Write(p) }
 // Close ends the stream and waits for the end of the upload.
 func (w *uploadWriter) Close() error {
 	_ = w.pw.Close()
-	err := <-w.done
+	<-w.done
 	w.cancel()
-	return w.wrap("upload", err)
+	return w.wrap("upload", w.err)
+}
+
+// CloseWithError aborts the upload. The store gets no complete object, because
+// the upload manager sees an error in the stream and calls
+// AbortMultipartUpload. It waits for the end of the upload.
+func (w *uploadWriter) CloseWithError(cause error) error {
+	if cause == nil {
+		cause = errors.New("the upload is aborted")
+	}
+	_ = w.pw.CloseWithError(cause)
+	<-w.done
+	w.cancel()
+	return nil
 }
 
 // DeleteFile deletes one file of a set. A missing file is not an error.

@@ -16,11 +16,17 @@ import (
 	"github.com/techorionai/constellation-backup/internal/ports/crypto"
 )
 
-// ParseRecipient checks one public key. The error never has more than the
-// reason.
+// errNotRecipient is the error for a value that is not an age public key. It
+// has a fixed text. The error of age has the full input, and the input can be a
+// secret key.
+var errNotRecipient = errors.New("not an age public key")
+
+// ParseRecipient checks one public key. The error never has the input.
 func ParseRecipient(s string) error {
-	_, err := age.ParseX25519Recipient(strings.TrimSpace(s))
-	return err
+	if _, err := age.ParseX25519Recipient(strings.TrimSpace(s)); err != nil {
+		return errNotRecipient
+	}
+	return nil
 }
 
 // ReadRecipients reads public keys from a file. A line that is empty or starts
@@ -70,7 +76,7 @@ func NewEncrypter(keys []string) (*Encrypter, error) {
 		k = strings.TrimSpace(k)
 		r, err := age.ParseX25519Recipient(k)
 		if err != nil {
-			return nil, fmt.Errorf("recipient %q: %w", k, err)
+			return nil, fmt.Errorf("recipient %d: %w", len(e.keys)+1, errNotRecipient)
 		}
 		e.keys = append(e.keys, k)
 		e.recipients = append(e.recipients, r)

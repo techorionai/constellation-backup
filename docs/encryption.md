@@ -35,6 +35,18 @@ Each recipient can decrypt each backup. Add a second key that you keep offline. 
 - A lost identity file makes all encrypted sets useless. Keep a second recipient offline. Test a restore with the identity.
 - Give the identity to `restore` with `--identity-file` or `encryption.identityFile`.
 
+## Writer authentication
+
+age encryption does not authenticate the writer. The manifest lists the public recipients in clear text, and the SHA-256 of a dump is in an object that a writer can change. A principal with write access to the bucket can encrypt a new dump to a listed recipient and write a matching manifest. Then `restore` applies the new data. The backup role can write to the bucket, so an attacker on the backup host can do this too.
+
+To lower the risk:
+
+- Use S3 Object Lock or bucket versioning, so that a writer cannot replace a stored set.
+- Give the restore role no superuser right on the database server.
+- Give write access to the bucket only to the backup role. Keep the restore credentials separate.
+
+A signed manifest can be a follow-up.
+
 ## Key rotation
 
 New sets use the new recipients. Old sets still need the old identity. To rotate a key, add the new recipient, remove the old one, and keep the old identity until the old sets are deleted by `retention.keep`.
