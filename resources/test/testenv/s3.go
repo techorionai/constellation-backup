@@ -24,7 +24,7 @@ import (
 // AWS emulator MiniStack does not check the signature of a request (the
 // integration tests of constellation-email), and the test I7 of plan 002 needs
 // a refused secret key, so all S3 tests use MinIO (decision D8 of plan 002).
-const MinIOImage = "minio/minio:RELEASE.2025-09-07T16-13-09Z"
+const MinIOImage = "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"
 
 const (
 	// S3AccessKey and S3SecretKey are the root credentials of the MinIO test
@@ -199,10 +199,10 @@ func ImageAt(t testing.TB, ref string) string {
 	}
 	tag := "constellation-backup-" + strings.ReplaceAll(ref, ".", "-") + ":test"
 	archive := exec.CommandContext(ctx, "git", "-C", root, "archive", "--format=tar", ref) //nolint:gosec // A test.
-	var tarball bytes.Buffer
-	archive.Stdout = &tarball
-	if out, err := archive.CombinedOutput(); err != nil {
-		t.Fatalf("git archive %s: %v: %s", ref, err, out)
+	var tarball, archiveErr bytes.Buffer
+	archive.Stdout, archive.Stderr = &tarball, &archiveErr
+	if err := archive.Run(); err != nil {
+		t.Fatalf("git archive %s: %v: %s", ref, err, archiveErr.String())
 	}
 	build := exec.CommandContext(ctx, "docker", "build", "-t", tag, "--build-arg", "VERSION="+ref, "-") //nolint:gosec // A test.
 	build.Stdin = &tarball
