@@ -16,6 +16,24 @@ constellation-backup restore --set 20261201T020000Z --database identity
 
 Use `--set` to select a set. The default is the newest `complete` set. A `partial` set needs `--set` and `--database` for `ok` entries.
 
+## Restore of an encrypted set
+
+An encrypted set needs the identity file of one of the recipients.
+
+```sh
+constellation-backup restore --all --identity-file /run/secrets/backup_identity
+```
+
+- With no identity, the CLI stops with exit code 2 and the message `set <id> is encrypted, give --identity-file`.
+- Before phase 1, the CLI opens each selected entry and reads its `age` header with the identity. If a header does not decrypt, the CLI stops with exit code 1. It makes no `<db>__restore` database and changes no database.
+- In phase 1, the size and SHA-256 check examines the stored (encrypted) bytes. A decryption error in phase 1 is a phase 1 failure. The CLI drops all `__restore` databases of the run and stops with exit code 1.
+
+See `encryption.md`.
+
+## Restore from S3
+
+The command is the same. The config has the S3 target (see `s3.md`) and the credentials. The restore role needs `s3:GetObject` and `s3:ListBucket` only. A restore reads each file as a stream, so it needs no space on the local disk.
+
 ## The two phases
 
 Phase 1: for each database, the CLI makes `<db>__restore` with the owner and the properties of the manifest. It runs `pg_restore --exit-on-error --single-transaction` into it. It checks the size and the SHA-256. If one database fails, the CLI drops all `__restore` databases of the run and changes no current database. The exit code is 1.
