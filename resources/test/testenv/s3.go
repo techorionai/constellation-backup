@@ -21,10 +21,12 @@ import (
 )
 
 // MinIOImage is the S3-compatible store of the S3 tests. The tag is exact. The
+// image minio/minio is not on Docker Hub any more, so the tests use the archive
+// of the Bitnami image. The
 // AWS emulator MiniStack does not check the signature of a request (the
 // integration tests of constellation-email), and the test I7 of plan 002 needs
 // a refused secret key, so all S3 tests use MinIO (decision D8 of plan 002).
-const MinIOImage = "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"
+const MinIOImage = "bitnamilegacy/minio:2025.7.23-debian-12-r5"
 
 const (
 	// S3AccessKey and S3SecretKey are the root credentials of the MinIO test
@@ -62,7 +64,6 @@ func (e *Env) MinIO(alias string) *S3 {
 	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image:          MinIOImage,
-			Cmd:            []string{"server", "/data"},
 			Env:            map[string]string{"MINIO_ROOT_USER": S3AccessKey, "MINIO_ROOT_PASSWORD": S3SecretKey},
 			ExposedPorts:   []string{"9000/tcp"},
 			Networks:       []string{e.Net.Name},
