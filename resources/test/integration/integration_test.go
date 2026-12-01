@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -298,8 +299,10 @@ func TestI6_RetentionAndStoppedRun(t *testing.T) {
 	for len(f.env.Sets(f.vol)) < 8 && time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
 	}
-	if err := c.Terminate(context.Background()); err != nil {
-		t.Fatal(err)
+	// SIGKILL stops the CLI at once. SIGTERM would let it write a manifest.
+	kill := exec.CommandContext(context.Background(), "docker", "kill", c.GetContainerID()) //nolint:gosec // A test.
+	if out, err := kill.CombinedOutput(); err != nil {
+		t.Fatalf("docker kill: %v: %s", err, out)
 	}
 	release()
 	stopped := f.env.Latest(f.vol)
