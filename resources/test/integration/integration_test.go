@@ -48,7 +48,7 @@ func (f *fixture) run(host, user, password string, opts testenv.ConfigOptions, a
 	f.t.Helper()
 	opts.Host, opts.User = host, user
 	return f.env.CLI(testenv.Run{
-		Args: args, Config: testenv.Config(opts), Volume: f.vol,
+		Args: args, Config: testenv.Config(opts), Volume: f.vol, Files: opts.Files,
 		Env: map[string]string{"BACKUP_DB_PASSWORD": password},
 	})
 }
