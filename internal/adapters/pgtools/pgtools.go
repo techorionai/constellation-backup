@@ -113,7 +113,7 @@ func (t *Tools) Dump(ctx context.Context, db string, w io.Writer) error {
 
 // Restore reads a custom-format dump from r into db.
 func (t *Tools) Restore(ctx context.Context, db string, r io.Reader) error {
-	args := []string{"--exit-on-error", "--single-transaction", "--no-password"}
+	args := []string{"--exit-on-error", "--single-transaction", "--no-password", "--dbname=" + db}
 	cmd := exec.CommandContext(ctx, t.RestorePath, args...) //nolint:gosec // The path is fixed by the composition root.
 	cmd.Env = Env(t.conn, db)
 	cmd.Stdin = r

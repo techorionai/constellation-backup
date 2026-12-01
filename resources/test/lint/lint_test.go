@@ -110,7 +110,7 @@ func TestU1_DepguardRules(t *testing.T) {
 		},
 		{
 			"an app file that imports os/exec", "internal/app/a/a.go",
-			"package a\n\nimport \"os/exec\"\n\n// A is a function.\nvar A = exec.Command\n",
+			"package a\n\nimport _ \"os/exec\"\n\n// A is a constant.\nconst A = 1\n",
 		},
 		{
 			"an app file that imports pgx", "internal/app/a/a.go",

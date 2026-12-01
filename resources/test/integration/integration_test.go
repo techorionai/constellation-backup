@@ -260,15 +260,19 @@ func TestI5_ChangedByte(t *testing.T) {
 	}
 }
 
-// bigTable makes a table that takes some seconds to dump.
-func (f *fixture) bigTable() {
+// holdLock blocks the dump of a service database. It takes an exclusive lock
+// on a table in an open transaction. The returned function releases the lock.
+func (f *fixture) holdLock(db string) func() {
 	f.t.Helper()
-	conn := f.srv.AsService("svc_a")
-	defer conn.Close(context.Background()) //nolint:errcheck
-	if _, err := conn.Exec(context.Background(),
-		`CREATE TABLE big AS SELECT g, md5(g::text) AS a, md5((g + 1)::text) AS b FROM generate_series(1, 2000000) g`); err != nil {
+	conn := f.srv.Admin(db)
+	ctx := context.Background()
+	if _, err := conn.Exec(ctx, `BEGIN`); err != nil {
 		f.t.Fatal(err)
 	}
+	if _, err := conn.Exec(ctx, `LOCK TABLE items IN ACCESS EXCLUSIVE MODE`); err != nil {
+		f.t.Fatal(err)
+	}
+	return func() { _ = conn.Close(ctx) }
 }
 
 // I6: retention and a stopped run.
@@ -284,7 +288,7 @@ func TestI6_RetentionAndStoppedRun(t *testing.T) {
 		t.Fatalf("sets = %d", n)
 	}
 
-	f.bigTable()
+	release := f.holdLock("svc_a")
 	opts.Host, opts.User = "postgres", testenv.BackupRole
 	c := f.env.Start(testenv.Run{
 		Args: []string{"create", "--all"}, Config: testenv.Config(opts), Volume: f.vol,
@@ -297,6 +301,7 @@ func TestI6_RetentionAndStoppedRun(t *testing.T) {
 	if err := c.Terminate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	release()
 	stopped := f.env.Latest(f.vol)
 	list := f.run("postgres", testenv.BackupRole, backupPW, opts, "list")
 	if list.Code != 0 || !strings.Contains(list.Out, stopped+"  incomplete") {
@@ -322,17 +327,22 @@ func TestI6_RetentionAndStoppedRun(t *testing.T) {
 // I7: 2 runs at the same time.
 func TestI7_ConcurrentRuns(t *testing.T) {
 	f := setup(t, "svc_a")
-	f.bigTable()
+	release := f.holdLock("svc_a")
 	opts := testenv.ConfigOptions{Host: "postgres", User: testenv.BackupRole, Discover: true}
 	run := testenv.Run{
 		Args: []string{"create", "--all"}, Config: testenv.Config(opts), Volume: f.vol,
 		Env: map[string]string{"BACKUP_DB_PASSWORD": backupPW},
 	}
-	a, b := f.env.Start(run), f.env.Start(run)
-	codes := []int{f.env.Wait(a).Code, f.env.Wait(b).Code}
-	slices.Sort(codes)
-	if codes[0] != 0 || codes[1] != 4 {
-		t.Fatalf("exit codes = %v", codes)
+	a := f.env.Start(run)
+	deadline := time.Now().Add(2 * time.Minute)
+	for len(f.env.Sets(f.vol)) < 1 && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	second := f.env.CLI(run)
+	release()
+	first := f.env.Wait(a)
+	if first.Code != 0 || second.Code != 4 {
+		t.Fatalf("exit codes = %d (%s) and %d (%s)", first.Code, first.Out, second.Code, second.Out)
 	}
 }
 
